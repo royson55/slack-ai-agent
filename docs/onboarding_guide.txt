@@ -1,0 +1,7 @@
+Nimbus Labs - Onboarding Guide
+Day 1: Collect your laptop from IT at 9:30 AM. Your manager will give you a welcome tour and introduce you to the team.
+Week 1: Complete the security training in the learning portal and set up two-factor authentication on all work accounts.
+Buddy programme: Every new joiner gets an onboarding buddy for their first 3 months. Meet your buddy at least once a week.
+Tools: We use Slack for chat, Notion for documentation, Jira for tasks and GitHub for code.
+Probation: The probation period is 6 months. You will have check-ins with your manager at month 1, month 3 and month 6.
+Questions: Ask in the #help-onboarding Slack channel.

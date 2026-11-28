@@ -1,0 +1,7 @@
+Nimbus Labs - IT and Security Policy
+Passwords: Use at least 14 characters. Never reuse work passwords for personal accounts. Use the company password manager.
+Two-factor authentication is required on email, Slack, GitHub and the HR portal.
+Lost or stolen devices: Report them immediately to it-help@nimbuslabs.example and in the #it-help Slack channel.
+Phishing: Never click links in unexpected emails asking for passwords. Forward suspicious emails to security@nimbuslabs.example.
+Software: Only install software from the company app store. Ask IT for anything else.
+Remote work: Always use the company VPN when working from public Wi-Fi.

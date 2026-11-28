@@ -5,6 +5,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from groq import Groq
+from rag import search_docs
 
 # ---------- Setup ----------
 load_dotenv(Path(__file__).parent / ".env", override=True)
@@ -48,6 +49,7 @@ TOOL_FUNCTIONS = {
     "calculator": calculator,
     "create_task": create_task,
     "list_tasks": list_tasks,
+    "search_docs": search_docs,
 }
 
 
@@ -96,6 +98,20 @@ TOOL_SCHEMAS = [
             "name": "list_tasks",
             "description": "List all tasks in the team's task tracker.",
             "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_docs",
+            "description": "Search Nimbus Labs company documents: leave policy, onboarding guide, and IT and security policy. Use this for any question about company rules, benefits, tools or processes.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "What to search for"}
+                },
+                "required": ["query"],
+            },
         },
     },
 ]
