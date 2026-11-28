@@ -5,7 +5,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from groq import Groq
+
 from rag import search_docs
+from mcp_client import list_mcp_tools, call_mcp_tool
 
 # ---------- Setup ----------
 load_dotenv(Path(__file__).parent / ".env", override=True)
@@ -14,10 +16,7 @@ MODEL = "openai/gpt-oss-120b"
 MAX_STEPS = 6
 
 
-# ---------- TOOLS (normal Python functions) ----------
-TASKS = []  # simple task list, kept in memory for now
-
-
+# ---------- LOCAL TOOLS (live inside this file) ----------
 def get_current_time():
     return datetime.now().strftime("%A, %d %B %Y, %H:%M")
 
@@ -32,29 +31,13 @@ def calculator(expression):
         return f"Error: {e}"
 
 
-def create_task(title, owner="unassigned"):
-    task = {"id": len(TASKS) + 1, "title": title, "owner": owner, "status": "open"}
-    TASKS.append(task)
-    return json.dumps(task)
-
-
-def list_tasks():
-    return json.dumps(TASKS) if TASKS else "No tasks yet."
-
-
-
-# Connects the tool NAME the AI asks for to the real Python function
-TOOL_FUNCTIONS = {
+LOCAL_TOOLS = {
     "get_current_time": get_current_time,
     "calculator": calculator,
-    "create_task": create_task,
-    "list_tasks": list_tasks,
     "search_docs": search_docs,
 }
 
-
-# ---------- TOOL DESCRIPTIONS (what the AI reads) ----------
-TOOL_SCHEMAS = [
+LOCAL_SCHEMAS = [
     {
         "type": "function",
         "function": {
@@ -80,29 +63,6 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
-            "name": "create_task",
-            "description": "Create a new task in the team's task tracker.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "title": {"type": "string", "description": "What needs to be done"},
-                    "owner": {"type": "string", "description": "Who is responsible"},
-                },
-                "required": ["title"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "list_tasks",
-            "description": "List all tasks in the team's task tracker.",
-            "parameters": {"type": "object", "properties": {}},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "search_docs",
             "description": "Search Nimbus Labs company documents: leave policy, onboarding guide, and IT and security policy. Use this for any question about company rules, benefits, tools or processes.",
             "parameters": {
@@ -117,22 +77,56 @@ TOOL_SCHEMAS = [
 ]
 
 
+# ---------- MCP TOOLS (discovered from the server at startup) ----------
+def load_mcp_tools():
+    try:
+        tools = list_mcp_tools()
+    except Exception as e:
+        print(f"⚠️  Could not connect to the MCP server: {e}")
+        return [], set()
+
+    schemas = [
+        {
+            "type": "function",
+            "function": {
+                "name": tool.name,
+                "description": tool.description or "",
+                "parameters": tool.input_schema,
+            },
+        }
+        for tool in tools
+    ]
+    return schemas, {tool.name for tool in tools}
+
+
+MCP_SCHEMAS, MCP_TOOL_NAMES = load_mcp_tools()
+TOOL_SCHEMAS = LOCAL_SCHEMAS + MCP_SCHEMAS
+
 
 SYSTEM_PROMPT = (
-    "You are a helpful team assistant. Use tools whenever they help: "
+    "You are a helpful team assistant for Nimbus Labs. Use tools whenever they help: "
+    "search_docs for any question about company policies or processes, "
     "calculator for any maths, get_current_time for dates, "
-    "create_task and list_tasks for the task tracker. "
+    "and the task tracker tools to create, list and complete tasks. "
+    "When you use search_docs, answer only from what it returns, "
+    "and mention the source file name. If the documents don't say, say you don't know. "
     "Answer clearly and briefly."
 )
 
 
-# ---------- Runs one tool safely ----------
+# ---------- Runs one tool: local OR via MCP ----------
 def run_tool(name, arguments_json):
-    if name not in TOOL_FUNCTIONS:
-        return f"Error: unknown tool '{name}'"
     try:
         args = json.loads(arguments_json or "{}")
-        return TOOL_FUNCTIONS[name](**args)
+    except json.JSONDecodeError:
+        return "Error: the tool inputs were not valid JSON."
+
+    try:
+        if name in LOCAL_TOOLS:
+            return LOCAL_TOOLS[name](**args)
+        if name in MCP_TOOL_NAMES:
+            return call_mcp_tool(name, args)  # sent to the MCP server
+        return f"Error: unknown tool '{name}'"
     except Exception as e:
         return f"Error running {name}: {e}"
 
@@ -142,7 +136,6 @@ def run_agent(user_message, history):
     history.append({"role": "user", "content": user_message})
 
     for step in range(1, MAX_STEPS + 1):
-        # THINK: send the conversation and the tool manual to the AI
         response = client.chat.completions.create(
             model=MODEL,
             messages=[{"role": "system", "content": SYSTEM_PROMPT}] + history,
@@ -151,12 +144,10 @@ def run_agent(user_message, history):
         )
         message = response.choices[0].message
 
-        # No tool needed → final answer
         if not message.tool_calls:
             history.append({"role": "assistant", "content": message.content})
             return message.content
 
-        # The AI asked for tools → remember its request
         history.append({
             "role": "assistant",
             "content": message.content or "",
@@ -170,9 +161,9 @@ def run_agent(user_message, history):
             ],
         })
 
-        # ACT + OBSERVE: run each tool, give the result back
         for tc in message.tool_calls:
-            print(f"  🔧 Step {step}: {tc.function.name}({tc.function.arguments})")
+            source = "MCP" if tc.function.name in MCP_TOOL_NAMES else "local"
+            print(f"  🔧 Step {step} [{source}]: {tc.function.name}({tc.function.arguments})")
             result = run_tool(tc.function.name, tc.function.arguments)
             print(f"     ↳ {result}")
             history.append({"role": "tool", "tool_call_id": tc.id, "content": result})
@@ -180,11 +171,14 @@ def run_agent(user_message, history):
     return "Sorry, I couldn't finish within the step limit."
 
 
-
-# ---------- CHAT IN THE TERMINAL (with memory) ----------
+# ---------- CHAT IN THE TERMINAL ----------
 if __name__ == "__main__":
-    print("🤖 Agent ready! Type 'quit' to exit.\n")
-    history = []  # the agent's memory
+    print("🤖 Agent ready!")
+    print(f"   Local tools: {', '.join(LOCAL_TOOLS)}")
+    print(f"   MCP tools:   {', '.join(sorted(MCP_TOOL_NAMES)) or 'none (server not connected)'}")
+    print("   Type 'quit' to exit.\n")
+
+    history = []
     while True:
         user_input = input("You: ")
         if user_input.lower() in ("quit", "exit"):
