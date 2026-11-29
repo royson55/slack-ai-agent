@@ -15,6 +15,14 @@ client = Groq(api_key=os.environ.get("GROQ_API_KEY"))
 MODEL = "openai/gpt-oss-120b"
 MAX_STEPS = 6
 
+# Tools that change things need a human OK
+APPROVAL_REQUIRED = {"create_task", "complete_task"}
+
+REJECTED_MESSAGE = (
+    "The user REJECTED this action, so it was NOT done. "
+    "Tell the user it was cancelled. Do not try again."
+)
+
 
 # ---------- LOCAL TOOLS (live inside this file) ----------
 def get_current_time():
@@ -54,7 +62,10 @@ LOCAL_SCHEMAS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "expression": {"type": "string", "description": "The maths expression"}
+                    "expression": {
+                        "type": "string",
+                        "description": "The maths expression",
+                    }
                 },
                 "required": ["expression"],
             },
@@ -64,11 +75,19 @@ LOCAL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "search_docs",
-            "description": "Search Nimbus Labs company documents: leave policy, onboarding guide, and IT and security policy. Use this for any question about company rules, benefits, tools or processes.",
+            "description": (
+                "Search Nimbus Labs company documents: leave policy, "
+                "onboarding guide, and IT and security policy. "
+                "Use this for any question about company rules, "
+                "benefits, tools or processes."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "What to search for"}
+                    "query": {
+                        "type": "string",
+                        "description": "What to search for",
+                    }
                 },
                 "required": ["query"],
             },
@@ -82,21 +101,21 @@ def load_mcp_tools():
     try:
         tools = list_mcp_tools()
     except Exception as e:
-        print(f"⚠️  Could not connect to the MCP server: {e}")
+        print("Could not connect to the MCP server:", e)
         return [], set()
 
-    schemas = [
-        {
+    schemas = []
+    for tool in tools:
+        schemas.append({
             "type": "function",
             "function": {
                 "name": tool.name,
                 "description": tool.description or "",
                 "parameters": tool.input_schema,
             },
-        }
-        for tool in tools
-    ]
-    return schemas, {tool.name for tool in tools}
+        })
+    names = {tool.name for tool in tools}
+    return schemas, names
 
 
 MCP_SCHEMAS, MCP_TOOL_NAMES = load_mcp_tools()
@@ -104,12 +123,14 @@ TOOL_SCHEMAS = LOCAL_SCHEMAS + MCP_SCHEMAS
 
 
 SYSTEM_PROMPT = (
-    "You are a helpful team assistant for Nimbus Labs. Use tools whenever they help: "
+    "You are a helpful team assistant for Nimbus Labs. "
+    "Use tools whenever they help: "
     "search_docs for any question about company policies or processes, "
     "calculator for any maths, get_current_time for dates, "
     "and the task tracker tools to create, list and complete tasks. "
     "When you use search_docs, answer only from what it returns, "
-    "and mention the source file name. If the documents don't say, say you don't know. "
+    "and mention the source file name. "
+    "If the documents don't say, say you don't know. "
     "Answer clearly and briefly."
 )
 
@@ -132,7 +153,7 @@ def run_tool(name, arguments_json):
 
 
 # ---------- THE AGENT LOOP ----------
-def run_agent(user_message, history):
+def run_agent(user_message, history, approve=None):
     history.append({"role": "user", "content": user_message})
 
     for step in range(1, MAX_STEPS + 1):
@@ -148,35 +169,51 @@ def run_agent(user_message, history):
             history.append({"role": "assistant", "content": message.content})
             return message.content
 
+        tool_calls = []
+        for tc in message.tool_calls:
+            tool_calls.append({
+                "id": tc.id,
+                "type": "function",
+                "function": {
+                    "name": tc.function.name,
+                    "arguments": tc.function.arguments,
+                },
+            })
         history.append({
             "role": "assistant",
             "content": message.content or "",
-            "tool_calls": [
-                {
-                    "id": tc.id,
-                    "type": "function",
-                    "function": {"name": tc.function.name, "arguments": tc.function.arguments},
-                }
-                for tc in message.tool_calls
-            ],
+            "tool_calls": tool_calls,
         })
 
         for tc in message.tool_calls:
-            source = "MCP" if tc.function.name in MCP_TOOL_NAMES else "local"
-            print(f"  🔧 Step {step} [{source}]: {tc.function.name}({tc.function.arguments})")
-            result = run_tool(tc.function.name, tc.function.arguments)
-            print(f"     ↳ {result}")
-            history.append({"role": "tool", "tool_call_id": tc.id, "content": result})
+            name = tc.function.name
+            arguments = tc.function.arguments
+            source = "MCP" if name in MCP_TOOL_NAMES else "local"
+            print(f"  Step {step} [{source}]: {name}({arguments})")
+
+            needs_ok = name in APPROVAL_REQUIRED and approve is not None
+            if needs_ok and not approve(name, arguments):
+                result = REJECTED_MESSAGE
+            else:
+                result = run_tool(name, arguments)
+
+            print(f"     -> {result}")
+            history.append({
+                "role": "tool",
+                "tool_call_id": tc.id,
+                "content": result,
+            })
 
     return "Sorry, I couldn't finish within the step limit."
 
 
 # ---------- CHAT IN THE TERMINAL ----------
 if __name__ == "__main__":
-    print("🤖 Agent ready!")
-    print(f"   Local tools: {', '.join(LOCAL_TOOLS)}")
-    print(f"   MCP tools:   {', '.join(sorted(MCP_TOOL_NAMES)) or 'none (server not connected)'}")
-    print("   Type 'quit' to exit.\n")
+    print("Agent ready!")
+    print("   Local tools:", ", ".join(LOCAL_TOOLS))
+    print("   MCP tools:  ", ", ".join(sorted(MCP_TOOL_NAMES)) or "none")
+    print("   Type 'quit' to exit.")
+    print()
 
     history = []
     while True:
@@ -184,4 +221,6 @@ if __name__ == "__main__":
         if user_input.lower() in ("quit", "exit"):
             break
         answer = run_agent(user_input, history)
-        print(f"\nAgent: {answer}\n")
+        print()
+        print("Agent:", answer)
+        print()
